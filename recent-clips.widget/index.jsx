@@ -1,18 +1,24 @@
 import { run } from "uebersicht";
 
-// Recent Clips — last 20 things you copied. Click one to copy it back.
+// Recent Clips — last 20 things you copied.
+// Click a clip to copy it back; click the small × to remove it from the list.
 export const refreshFrequency = 1000;
 
 const MAX_CLIPS = 20;
+const HIST = "/tmp/ubersicht_clip_history.b64";
 
 // Each clip is stored as one base64 line, so multi-line text and special
 // characters survive exactly. Clips are capped at 10,000 bytes each.
+// "seen" remembers the last clipboard we recorded, so a clip you remove
+// doesn't come straight back while it's still on the clipboard.
 export const command = `
-  hist="/tmp/ubersicht_clip_history.b64"
-  touch "$hist"
+  hist="${HIST}"
+  seen="/tmp/ubersicht_clip_seen.b64"
+  touch "$hist" "$seen"
   cur=$(pbpaste 2>/dev/null | head -c 10000 | base64 | tr -d '\\n')
-  last=$(head -n 1 "$hist" 2>/dev/null)
+  last=$(cat "$seen" 2>/dev/null)
   if [ -n "$cur" ] && [ "$cur" != "$last" ]; then
+    printf '%s' "$cur" > "$seen"
     { printf '%s\\n' "$cur"; grep -Fxv -- "$cur" "$hist" 2>/dev/null | head -n ${MAX_CLIPS - 1}; } > "$hist.tmp"
     mv "$hist.tmp" "$hist"
   fi
@@ -29,6 +35,15 @@ export const updateState = (event, state) => {
       return { ...state, copied: event.idx };
     case "CLEAR_COPIED":
       return { ...state, copied: -1 };
+    case "REMOVED":
+      return {
+        ...state,
+        copied: -1,
+        output: (state.output || "")
+          .split("\n")
+          .filter((line) => line.trim() !== event.b64)
+          .join("\n"),
+      };
     default:
       return state;
   }
@@ -52,6 +67,14 @@ const copyBack = (b64, idx, dispatch) => {
     dispatch({ type: "COPIED", idx });
     setTimeout(() => dispatch({ type: "CLEAR_COPIED" }), 1200);
   });
+};
+
+const removeClip = (b64, dispatch) => {
+  if (!isSafeB64(b64)) return;
+  dispatch({ type: "REMOVED", b64 }); // hide it right away
+  run(
+    `grep -Fxv -- '${b64}' "${HIST}" > "${HIST}.tmp"; mv "${HIST}.tmp" "${HIST}"`
+  );
 };
 
 export const className = `
@@ -117,6 +140,21 @@ export const className = `
   }
   .row:hover .hint { opacity: 1; }
   .done { opacity: 1; color: #6ee7b7; }
+  .remove {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    font-size: 11px;
+    line-height: 1;
+    color: rgba(255, 255, 255, 0.3);
+    opacity: 0;
+  }
+  .row:hover .remove { opacity: 1; }
+  .remove:hover { background: rgba(251, 113, 133, 0.25); color: #fb7185; }
 `;
 
 export const render = ({ output, copied }, dispatch) => {
@@ -144,6 +182,16 @@ export const render = ({ output, copied }, dispatch) => {
             title="Click to copy"
             onClick={() => copyBack(clip.b64, idx, dispatch)}
           >
+            <span
+              className="remove"
+              title="Remove"
+              onClick={(e) => {
+                e.stopPropagation();
+                removeClip(clip.b64, dispatch);
+              }}
+            >
+              ×
+            </span>
             <span className="text">{clip.text}</span>
             <span className={copied === idx ? "hint done" : "hint"}>
               {copied === idx ? "COPIED" : "COPY"}
